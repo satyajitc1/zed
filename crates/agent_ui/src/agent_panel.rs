@@ -8545,13 +8545,30 @@ mod tests {
         let turns = state["turns"].as_array().expect("checkpoints");
         assert_eq!(turns.len(), 11);
         for (index, turn) in turns.iter().enumerate() {
-            for key in ["original", "snapshot"] {
-                let transcript =
-                    std::fs::read_to_string(turn[key].as_str().expect("transcript path"))
-                        .expect("transcript");
-                assert_eq!(transcript, "ABABABABABA"[..index + 1]);
-            }
+            let original =
+                std::fs::read(turn["original"].as_str().expect("original path")).expect("original");
+            let snapshot =
+                std::fs::read(turn["snapshot"].as_str().expect("snapshot path")).expect("snapshot");
+            assert_eq!(original, snapshot);
+            let record: serde_json::Value =
+                serde_json::from_slice(&original).expect("transcript record");
+            assert_eq!(
+                record["message"]["content"],
+                "ABABABABABA"[index..index + 1]
+            );
         }
+        let history =
+            std::fs::read_to_string(worktree.path().join("history.jsonl")).expect("handoff reads");
+        let history = history
+            .lines()
+            .map(|line| serde_json::from_str::<String>(line).expect("handoff record"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            history,
+            (0..11)
+                .map(|index| &"ABABABABABA"[..index])
+                .collect::<Vec<_>>()
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -37,13 +37,18 @@ assert os.isatty(0) and os.isatty(1)
 with (Path.home() / "tty.log").open("a") as tty:
     tty.write(os.ttyname(0) + "\n")
 history = ""
-if "--resume" in sys.argv:
-    assert "--fork-session" in sys.argv
-    history = Path(sys.argv[sys.argv.index("--resume") + 1]).read_text()
+assert "--resume" not in sys.argv and "--fork-session" not in sys.argv
+if "--" in sys.argv:
+    prompt = sys.argv[sys.argv.index("--") + 1]
+    path, _ = json.JSONDecoder().raw_decode(prompt.removeprefix("Read the local conversation context file at "))
+    history = "".join(json.loads(line)["content"] for line in Path(path).read_text().splitlines())
+with (Path.home() / "history.jsonl").open("a") as log:
+    log.write(json.dumps(history) + "\n")
 session = str(uuid.uuid4())
 transcript = config / "projects" / (session + ".jsonl")
 transcript.parent.mkdir(parents=True, exist_ok=True)
-transcript.write_text(history + config.name)
+transcript.write_text(json.dumps({"type": "user", "uuid": session,
+                                  "message": {"content": config.name}}) + "\n")
 Path(os.environ["SWITCH_PROOF_EVENT"]).write_text(json.dumps({
     "session_id": session, "transcript_path": str(transcript)
 }) + "\n")

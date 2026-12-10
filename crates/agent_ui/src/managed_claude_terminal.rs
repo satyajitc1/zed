@@ -434,12 +434,28 @@ mod tests {
         let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state_path)?)?;
         let turns = state["turns"].as_array().context("turns")?;
         for (index, turn) in turns.iter().enumerate() {
-            let expected = &"ABABABABABA"[..index + 1];
+            let expected = &"ABABABABABA"[index..index + 1];
             for field in ["original", "snapshot"] {
                 let path = Path::new(turn[field].as_str().context("transcript path")?);
-                assert_eq!(std::fs::read_to_string(path)?, expected);
+                let record: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                assert_eq!(record["message"]["content"], expected);
+                assert_eq!(
+                    std::fs::read(path)?,
+                    std::fs::read(turn["original"].as_str().context("original")?)?
+                );
             }
         }
+        let history = std::fs::read_to_string(fixture.path().join("history.jsonl"))?;
+        let history = history
+            .lines()
+            .map(serde_json::from_str::<String>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(
+            history,
+            (0..11)
+                .map(|index| &"ABABABABABA"[..index])
+                .collect::<Vec<_>>()
+        );
         let tty_log = std::fs::read_to_string(fixture.path().join("tty.log"))?;
         let ttys = tty_log.lines().collect::<Vec<_>>();
         assert_eq!(ttys.len(), 11);
