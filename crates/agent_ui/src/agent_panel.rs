@@ -1,3 +1,4 @@
+use crate::managed_claude_terminal;
 use std::{
     cell::Cell,
     fmt,
@@ -51,9 +52,10 @@ use crate::{
 };
 use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
-    NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
-    ResetFastModeWarnings, ResetTrialEndUpsell, ResetTrialUpsell, ShowAllSidebarThreadMetadata,
-    ShowThreadMetadata, ToggleNewThreadMenu, ToggleOptionsMenu,
+    NewManagedClaudeThread, NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown,
+    OpenAgentDiff, RenameSelectedThread, ResetFastModeWarnings, ResetTrialEndUpsell,
+    ResetTrialUpsell, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleNewThreadMenu,
+    ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -489,6 +491,14 @@ pub fn init(cx: &mut App) {
                                 window,
                                 cx,
                             )
+                        });
+                        workspace.focus_panel::<AgentPanel>(window, cx);
+                    }
+                })
+                .register_action(|workspace, _: &NewManagedClaudeThread, window, cx| {
+                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.new_managed_claude_thread(Some(workspace), window, cx);
                         });
                         workspace.focus_panel::<AgentPanel>(window, cx);
                     }
@@ -1062,6 +1072,7 @@ pub(crate) struct AgentThread {
 }
 
 struct AgentTerminal {
+    managed_claude: Option<managed_claude_terminal::Session>,
     view: Entity<TerminalView>,
     title_editor: Option<Entity<Editor>>,
     title_editor_initial_title: Option<String>,
@@ -2125,6 +2136,41 @@ impl AgentPanel {
         );
     }
 
+    fn managed_claude_command(cx: &App) -> Option<Vec<String>> {
+        cx.global::<SettingsStore>()
+            .raw_user_settings()?
+            .content
+            .agent
+            .as_ref()?
+            .managed_claude_command
+            .clone()
+    }
+
+    fn new_managed_claude_thread(
+        &mut self,
+        workspace: Option<&Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supports_terminal(cx) {
+            let working_directory = self.terminal_working_directory(workspace, cx);
+            self.spawn_terminal_kind(
+                TerminalId::new(),
+                working_directory,
+                None,
+                None,
+                None,
+                true,
+                true,
+                false,
+                true,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            );
+        }
+    }
+
     fn terminal_working_directory(
         &self,
         workspace: Option<&Workspace>,
@@ -2177,14 +2223,59 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.spawn_terminal_kind(
+            terminal_id,
+            working_directory,
+            custom_title,
+            initial_title,
+            created_at,
+            select,
+            focus,
+            run_init_command,
+            false,
+            source,
+            window,
+            cx,
+        );
+    }
+
+    fn spawn_terminal_kind(
+        &mut self,
+        terminal_id: TerminalId,
+        working_directory: Option<PathBuf>,
+        custom_title: Option<SharedString>,
+        initial_title: Option<SharedString>,
+        created_at: Option<DateTime<Utc>>,
+        select: bool,
+        focus: bool,
+        run_init_command: bool,
+        managed_claude: bool,
+        source: AgentThreadSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The spawn is async, so the panel keeps its current base view until
         // the terminal lands. Marking the spawn as pending stops
         // `ensure_thread_initialized` from treating a still-uninitialized panel
         // as empty and spawning a second, "initial" terminal on activation.
         self.pending_terminal_spawn = Some(terminal_id);
         let terminal_working_directory = working_directory.clone();
-        let init_command = Self::terminal_init_command(run_init_command, cx);
-        let terminal_task = self.create_terminal_shell(working_directory, cx);
+        let init_command = Self::terminal_init_command(run_init_command && !managed_claude, cx);
+        let (terminal_task, launch) = if managed_claude {
+            match self.prepare_managed_claude(terminal_id, working_directory, cx) {
+                Ok((task, launch)) => (task, Some(launch)),
+                Err(error) => {
+                    self.pending_terminal_spawn = None;
+                    self.workspace
+                        .update(cx, |workspace, cx| workspace.show_error(error, cx))
+                        .log_err();
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            (self.create_terminal_shell(working_directory, cx), None)
+        };
         let workspace = self.workspace.clone();
         let workspace_id = self.workspace_id;
         let project = self.project.downgrade();
@@ -2215,6 +2306,12 @@ impl AgentPanel {
                     view.set_show_workspace_actions(false, cx);
                     view
                 });
+                let view_id = terminal_view.entity_id();
+                let (session, events) = if let Some(launch) = launch {
+                    (Some(launch.session), Some(launch.events))
+                } else {
+                    (None, None)
+                };
                 this.insert_terminal(
                     terminal_id,
                     terminal_view,
@@ -2225,14 +2322,99 @@ impl AgentPanel {
                     select,
                     focus,
                     source,
+                    session,
                     window,
                     cx,
                 );
+                if let Some(events) = events {
+                    cx.spawn(async move |panel, cx| {
+                        while let Ok(event) = events.recv().await {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.apply_managed_claude_event(
+                                        terminal_id,
+                                        view_id,
+                                        event,
+                                        cx,
+                                    )
+                                })
+                                .log_err();
+                        }
+                        panel
+                            .update(cx, |panel, cx| {
+                                panel.apply_managed_claude_event(
+                                    terminal_id,
+                                    view_id,
+                                    managed_claude_terminal::Event::Disconnected,
+                                    cx,
+                                )
+                            })
+                            .log_err();
+                    })
+                    .detach();
+                }
                 Self::write_terminal_init_command(&terminal_for_init_command, init_command, cx);
             })?;
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    fn prepare_managed_claude(
+        &mut self,
+        terminal_id: TerminalId,
+        working_directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Result<(
+        Task<Result<Entity<terminal::Terminal>>>,
+        managed_claude_terminal::Launch,
+    )> {
+        anyhow::ensure!(
+            cfg!(target_os = "macos") && self.project.read(cx).is_local(),
+            "Managed Claude Terminal Threads require a local macOS worktree"
+        );
+        let command = Self::managed_claude_command(cx)
+            .context("Set agent.managed_claude_command in your Zed user settings")?;
+        let (program, args) = command
+            .split_first()
+            .context("Set a Claude controller executable")?;
+        anyhow::ensure!(
+            std::path::Path::new(program).is_absolute(),
+            "Use an absolute controller executable path"
+        );
+        let launch = managed_claude_terminal::Launch::new(terminal_id.to_key_string())?;
+        let mut args = args.to_vec();
+        args.extend([
+            "--conversation".to_owned(),
+            terminal_id.to_key_string(),
+            "--socket".to_owned(),
+            launch
+                .socket
+                .to_str()
+                .context("Invalid controller socket path")?
+                .to_owned(),
+        ]);
+        let env = HashMap::from_iter([("CLAUDE_SWITCH_TOKEN".to_owned(), launch.token.clone())]);
+        let task = self.project.update(cx, |project, cx| {
+            project.create_local_command_terminal(working_directory, program.clone(), args, env, cx)
+        });
+        Ok((task, launch))
+    }
+
+    fn apply_managed_claude_event(
+        &mut self,
+        terminal_id: TerminalId,
+        view_id: gpui::EntityId,
+        event: managed_claude_terminal::Event,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(terminal) = self.terminals.get_mut(&terminal_id)
+            && terminal.view.entity_id() == view_id
+            && let Some(session) = &mut terminal.managed_claude
+        {
+            session.apply(event);
+            cx.notify();
+        }
     }
 
     fn create_terminal_shell(
@@ -2330,6 +2512,7 @@ impl AgentPanel {
         select: bool,
         focus: bool,
         source: AgentThreadSource,
+        managed_claude: Option<managed_claude_terminal::Session>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2362,7 +2545,13 @@ impl AgentPanel {
                 }
                 TerminalEvent::Bell => this.mark_terminal_notification(terminal_id, window, cx),
                 TerminalEvent::CloseTerminal => {
-                    this.request_close_terminal_from_terminal_event(terminal_id, cx);
+                    if !this
+                        .terminals
+                        .get(&terminal_id)
+                        .is_some_and(|terminal| terminal.managed_claude.is_some())
+                    {
+                        this.request_close_terminal_from_terminal_event(terminal_id, cx);
+                    }
                 }
                 TerminalEvent::BlinkChanged(_)
                 | TerminalEvent::OutputReplaced
@@ -2376,6 +2565,7 @@ impl AgentPanel {
             .map(|title| title.to_string())
             .unwrap_or_default();
         let mut terminal = AgentTerminal {
+            managed_claude,
             view: terminal_view,
             title_editor: None,
             title_editor_initial_title: None,
@@ -2554,6 +2744,7 @@ impl AgentPanel {
         let project = self.project.read(cx);
         Some(TerminalThreadMetadata {
             terminal_id,
+            managed_claude: terminal.managed_claude.is_some(),
             title: terminal.terminal_title(cx),
             custom_title: terminal.custom_title(cx),
             created_at: terminal.created_at,
@@ -2583,7 +2774,7 @@ impl AgentPanel {
 
         let working_directory = self.terminal_restore_working_directory(&metadata, workspace, cx);
         let initial_title = Self::terminal_restore_initial_title(&metadata);
-        self.spawn_terminal(
+        self.spawn_terminal_kind(
             metadata.terminal_id,
             working_directory,
             metadata.custom_title.clone(),
@@ -2592,6 +2783,7 @@ impl AgentPanel {
             true,
             focus,
             true,
+            metadata.managed_claude,
             source,
             window,
             cx,
@@ -2608,8 +2800,12 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         #[cfg(test)]
-        self.restore_test_terminal(metadata, focus, source, workspace, window, cx)
-            .log_err();
+        if metadata.managed_claude {
+            self.restore_terminal(metadata, focus, source, workspace, window, cx);
+        } else {
+            self.restore_test_terminal(metadata, focus, source, workspace, window, cx)
+                .log_err();
+        }
 
         #[cfg(not(test))]
         self.restore_terminal(metadata, focus, source, workspace, window, cx);
@@ -6013,6 +6209,84 @@ impl AgentPanel {
         })
     }
 
+    fn render_managed_claude_selector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let terminal_id = self.active_terminal_id()?;
+        let terminal = self.terminals.get(&terminal_id)?;
+        let session = terminal.managed_claude.as_ref()?;
+        let view_id = terminal.view.entity_id();
+        let panel = cx.entity().downgrade();
+        let profiles = session.state.profiles.clone();
+        let active = session.state.active_profile.clone();
+        let last_profile = session.state.last_checkpoint_profile.clone();
+        let pending = session.pending.is_some();
+        let can_cancel = session.can_cancel;
+        let checkpoint = session.state.checkpoint;
+        let label = active.as_deref().unwrap_or("Claude profile").to_owned();
+        let status = session.status.clone();
+        let selector = PopoverMenu::new("managed-claude-selector")
+            .trigger(ui::Button::new("managed-claude-profile", label).disabled(!session.connected))
+            .menu(move |window, cx| {
+                Some(ContextMenu::build(window, cx, |mut menu, _, _| {
+                    for profile in &profiles {
+                        let panel = panel.clone();
+                        let profile_id = profile.id.clone();
+                        let label = if active.as_ref() == Some(&profile_id) {
+                            format!("{} (active)", profile.label)
+                        } else if active.is_none() && last_profile.as_ref() == Some(&profile_id) {
+                            format!("Reopen {} · checkpoint {}", profile.label, checkpoint)
+                        } else {
+                            profile.label.clone()
+                        };
+                        let entry = ContextMenuEntry::new(label).handler(move |_, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    if let Some(terminal) = panel.terminals.get_mut(&terminal_id)
+                                        && terminal.view.entity_id() == view_id
+                                        && let Some(session) = &mut terminal.managed_claude
+                                    {
+                                        session.switch(profile_id.clone());
+                                        cx.notify();
+                                    }
+                                })
+                                .log_err();
+                        });
+                        if !pending {
+                            menu = menu.item(entry);
+                        }
+                    }
+                    if can_cancel {
+                        let panel = panel.clone();
+                        menu = menu.item(ContextMenuEntry::new("Cancel profile switch").handler(
+                            move |_, cx| {
+                                panel
+                                    .update(cx, |panel, cx| {
+                                        if let Some(terminal) =
+                                            panel.terminals.get_mut(&terminal_id)
+                                            && terminal.view.entity_id() == view_id
+                                            && let Some(session) = &mut terminal.managed_claude
+                                        {
+                                            session.cancel();
+                                            cx.notify();
+                                        }
+                                    })
+                                    .log_err();
+                            },
+                        ));
+                    }
+                    menu
+                }))
+            });
+        Some(
+            h_flex()
+                .gap_1()
+                .when(!status.is_empty(), |row| {
+                    row.child(Label::new(status).color(Color::Muted).truncate())
+                })
+                .child(selector)
+                .into_any_element(),
+        )
+    }
+
     fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let agent_server_store = self.project.read(cx).agent_server_store().clone();
 
@@ -6035,6 +6309,12 @@ impl AgentPanel {
         } else {
             (None, self.selected_agent.label())
         };
+
+        let managed_claude_available = cfg!(target_os = "macos")
+            && supports_terminal
+            && self.project.read(cx).is_local()
+            && Self::managed_claude_command(cx).is_some();
+        let managed_claude_selector = self.render_managed_claude_selector(cx);
 
         let new_thread_menu_builder: Rc<
             dyn Fn(&mut Window, &mut App) -> Option<Entity<ContextMenu>>,
@@ -6115,6 +6395,16 @@ impl AgentPanel {
                                                 });
                                             }
                                         }
+                                    }),
+                            )
+                        })
+                        .when(managed_claude_available, |menu| {
+                            menu.item(
+                                ContextMenuEntry::new("Managed Claude Terminal")
+                                    .action(Box::new(NewManagedClaudeThread))
+                                    .handler(|window, cx| {
+                                        window
+                                            .dispatch_action(Box::new(NewManagedClaudeThread), cx);
                                     }),
                             )
                         })
@@ -6370,6 +6660,7 @@ impl AgentPanel {
                         .flex_none()
                         .gap_1()
                         .children(sandbox_status)
+                        .children(managed_claude_selector)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),
@@ -6681,6 +6972,7 @@ impl AgentPanel {
             true,
             true,
             AgentThreadSource::AgentPanel,
+            None,
             window,
             cx,
         );
@@ -7092,6 +7384,7 @@ impl AgentPanel {
             select,
             focus,
             source,
+            None,
             window,
             cx,
         );
@@ -7855,6 +8148,7 @@ mod tests {
         );
 
         let metadata = TerminalThreadMetadata {
+            managed_claude: false,
             terminal_id: TerminalId::new(),
             title: "Dev Server".into(),
             custom_title: None,
@@ -7993,6 +8287,7 @@ mod tests {
         });
 
         let metadata = TerminalThreadMetadata {
+            managed_claude: false,
             terminal_id: TerminalId::new(),
             title: "Restored Terminal".into(),
             custom_title: None,
@@ -8147,6 +8442,146 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    #[ignore = "set ZED_CLAUDE_TEST_CONTROLLER to the phase 2 controller.py path"]
+    async fn test_managed_claude_switches_keep_terminal_thread(cx: &mut TestAppContext) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        cx.executor().allow_parking();
+        let worktree = tempfile::tempdir().expect("fixture worktree");
+        let controller = std::env::var("ZED_CLAUDE_TEST_CONTROLLER").expect("controller path");
+        let python = std::env::var("ZED_CLAUDE_TEST_PYTHON").expect("absolute Python path");
+        let fixture = include_str!("../tests/fixtures/managed_claude.py");
+        cx.update(|_, cx| {
+            let settings = json!({"agent": {"managed_claude_command": [
+                python, "-B", "-c", fixture, controller, worktree.path()
+            ]}});
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(&settings.to_string(), cx)
+                    .expect("user settings");
+            });
+        });
+        let terminal_id = TerminalId::new();
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.spawn_terminal_kind(
+                terminal_id,
+                Some(worktree.path().to_path_buf()),
+                None,
+                None,
+                None,
+                true,
+                true,
+                false,
+                true,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            );
+        });
+        wait_for_managed_thread(&panel, terminal_id, &mut cx, |session| {
+            session.state.profiles.len() == 2
+        })
+        .await;
+        let (view_id, terminal) = panel.read_with(&cx, |panel, cx| {
+            let thread = &panel.terminals[&terminal_id];
+            (
+                thread.view.entity_id(),
+                thread.view.read(cx).terminal().clone(),
+            )
+        });
+        panel.update(&mut cx, |panel, cx| {
+            assert!(panel.render_managed_claude_selector(cx).is_some());
+            assert!(
+                panel
+                    .terminal_metadata(terminal_id, cx)
+                    .expect("metadata")
+                    .managed_claude
+            );
+        });
+        for index in 0..11 {
+            let profile = if index % 2 == 0 { "apps" } else { "tech" };
+            panel.update(&mut cx, |panel, _| {
+                let thread = panel.terminals.get_mut(&terminal_id).expect("same thread");
+                thread
+                    .managed_claude
+                    .as_mut()
+                    .expect("profile selector")
+                    .switch(profile.into());
+            });
+            if index > 0 {
+                wait_for_managed_thread(&panel, terminal_id, &mut cx, |session| session.can_cancel)
+                    .await;
+                terminal.update(&mut cx, |terminal, _| terminal.input(b"/exit\r".to_vec()));
+            }
+            wait_for_managed_thread(&panel, terminal_id, &mut cx, |session| {
+                session.state.active_profile.as_deref() == Some(profile)
+            })
+            .await;
+            panel.read_with(&cx, |panel, cx| {
+                assert_eq!(panel.active_terminal_id(), Some(terminal_id));
+                let thread = &panel.terminals[&terminal_id];
+                assert_eq!(thread.view.entity_id(), view_id);
+                assert_eq!(
+                    thread.view.read(cx).terminal().entity_id(),
+                    terminal.entity_id()
+                );
+            });
+        }
+        terminal.update(&mut cx, |terminal, _| terminal.input(b"/exit\r".to_vec()));
+        wait_for_managed_thread(&panel, terminal_id, &mut cx, |session| {
+            session.state.checkpoint == 11
+        })
+        .await;
+        let path = worktree
+            .path()
+            .join("Library/Application Support/Claude Profile Switch Proof")
+            .join("interactive")
+            .join(terminal_id.to_key_string())
+            .join("state.json");
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("manifest"))
+                .expect("valid manifest");
+        let turns = state["turns"].as_array().expect("checkpoints");
+        assert_eq!(turns.len(), 11);
+        for (index, turn) in turns.iter().enumerate() {
+            for key in ["original", "snapshot"] {
+                let transcript =
+                    std::fs::read_to_string(turn[key].as_str().expect("transcript path"))
+                        .expect("transcript");
+                assert_eq!(transcript, "ABABABABABA"[..index + 1]);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn wait_for_managed_thread(
+        panel: &Entity<AgentPanel>,
+        terminal_id: TerminalId,
+        cx: &mut VisualTestContext,
+        ready: impl Fn(&managed_claude_terminal::Session) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            cx.run_until_parked();
+            let reached = panel.read_with(cx, |panel, _| {
+                panel
+                    .terminals
+                    .get(&terminal_id)
+                    .and_then(|terminal| terminal.managed_claude.as_ref())
+                    .is_some_and(&ready)
+            });
+            if reached {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "managed Terminal Thread did not reach expected state"
+            );
+            cx.executor().timer(Duration::from_millis(40)).await;
+        }
+    }
+
     #[gpui::test]
     async fn test_restored_terminal_does_not_update_global_entry_kind(cx: &mut TestAppContext) {
         let (panel, mut cx) = setup_panel(cx).await;
@@ -8166,6 +8601,7 @@ mod tests {
         });
 
         let metadata = TerminalThreadMetadata {
+            managed_claude: false,
             terminal_id: TerminalId::new(),
             title: "Restored Terminal".into(),
             custom_title: None,
@@ -10637,6 +11073,7 @@ mod tests {
         let terminal_id = TerminalId::new();
         let now = Utc::now();
         let metadata = TerminalThreadMetadata {
+            managed_claude: false,
             terminal_id,
             title: "Persisted Shell Title".into(),
             custom_title: None,
@@ -10688,6 +11125,7 @@ mod tests {
         let terminal_id = TerminalId::new();
         let now = Utc::now();
         let metadata = TerminalThreadMetadata {
+            managed_claude: false,
             terminal_id,
             title: "Persisted Shell Title".into(),
             custom_title: None,

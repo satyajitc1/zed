@@ -173,3 +173,27 @@ Use Terminal Threads when:
 - you want the CLI to use its own native config files
 
 For ACP-integrated agents, see [External Agents](./external-agents.md).
+
+## Managed Claude Profiles
+
+On macOS, a local Terminal Thread can use a separate Claude profile controller.
+Configure the controller executable and its arguments in **user** settings:
+
+```json [settings]
+{
+  "agent": {
+    "managed_claude_command": [
+      "/absolute/path/to/python3",
+      "/absolute/path/to/claude-profile-switch/controller.py"
+    ]
+  }
+}
+```
+
+Register your Claude accounts with the controller first. Choose **Managed Claude
+Terminal** from the new-thread menu, then pick a profile from the toolbar.
+To switch, pick the destination while Claude is open and type `/exit` when
+ready. The controller saves the current conversation, then opens the selected
+profile in the same thread. You can cancel the queued switch from the selector
+before exiting. If a destination fails to launch, choose the previous profile
+to reopen the last confirmed checkpoint.

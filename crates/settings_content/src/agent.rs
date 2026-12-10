@@ -360,6 +360,9 @@ pub struct AgentSettingsContent {
     ///
     /// Default: ""
     pub terminal_init_command: Option<String>,
+    /// Absolute executable and optional arguments for managed Claude Terminal Threads.
+    /// This command is read from user settings only.
+    pub managed_claude_command: Option<Vec<String>>,
     /// Maximum size in bytes of a terminal tool command's output that is sent
     /// to the agent, when the command didn't request specific head/tail lines.
     /// Output beyond this limit is truncated; a value of `0` discards all

@@ -11,6 +11,7 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+mod managed_claude_terminal;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
@@ -388,6 +389,8 @@ actions!(
         ImportThreadsFromOtherChannels,
         /// Starts a new terminal thread.
         NewTerminalThread,
+        /// Starts a Terminal Thread with the configured Claude profile controller.
+        NewManagedClaudeThread,
     ]
 );
 

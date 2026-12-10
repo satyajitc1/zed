@@ -95,6 +95,7 @@ serde_json_lenient.workspace = true
 settings.workspace = true
 task.workspace = true
 telemetry.workspace = true
+tempfile.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
 text.workspace = true
@@ -134,6 +135,5 @@ remote_connection = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 shlex.workspace = true
-tempfile.workspace = true
 vim.workspace = true
 terminal = { workspace = true, features = ["test-support"] }

@@ -287,7 +287,7 @@ impl Project {
         cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
-        self.create_terminal_shell_internal(cwd, false, cx)
+        self.create_terminal_shell_internal(cwd, false, None, cx)
     }
 
     /// Creates a local terminal even if the project is remote.
@@ -304,7 +304,30 @@ impl Project {
             // Local project: use project directory like normal terminals
             self.active_project_directory(cx).map(|p| p.to_path_buf())
         };
-        self.create_terminal_shell_internal(working_directory, true, cx)
+        self.create_terminal_shell_internal(working_directory, true, None, cx)
+    }
+
+    pub fn create_local_command_terminal(
+        &mut self,
+        cwd: Option<PathBuf>,
+        program: String,
+        args: Vec<String>,
+        env: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        self.create_terminal_shell_internal(
+            cwd,
+            true,
+            Some((
+                Shell::WithArguments {
+                    program,
+                    args,
+                    title_override: None,
+                },
+                env,
+            )),
+            cx,
+        )
     }
 
     /// Internal method for creating terminal shells.
@@ -314,6 +337,7 @@ impl Project {
         &mut self,
         cwd: Option<PathBuf>,
         force_local: bool,
+        command: Option<(Shell, HashMap<String, String>)>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
         let path = cwd.map(|p| Arc::from(&*p));
@@ -329,7 +353,7 @@ impl Project {
             });
         }
         let settings = TerminalSettings::get(settings_location, cx).clone();
-        let detect_venv = settings.detect_venv.as_option().is_some();
+        let detect_venv = command.is_none() && settings.detect_venv.as_option().is_some();
         let local_path = if is_via_remote { None } else { path.clone() };
 
         // See create_terminal_task: scope the toolchain lookup to the
@@ -379,8 +403,9 @@ impl Project {
         let path_style = self.path_style(cx);
 
         // Prepare a task for resolving the environment
-        let env_task =
-            self.resolve_directory_environment(&env_shell, path.clone(), remote_client.clone(), cx);
+        let env_task = command.is_none().then(|| {
+            self.resolve_directory_environment(&env_shell, path.clone(), remote_client.clone(), cx)
+        });
 
         let lang_registry = self.languages.clone();
         cx.spawn(async move |project, cx| {
@@ -402,7 +427,10 @@ impl Project {
             };
             let shell_program = remote_shell.as_ref().map(Shell::program).unwrap_or(shell);
             let shell_kind = ShellKind::new(&shell_program, path_style.is_windows());
-            let mut env = env_task.await.unwrap_or_default();
+            let mut env = match env_task {
+                Some(task) => task.await.unwrap_or_default(),
+                None => HashMap::default(),
+            };
             env.extend(settings.env);
 
             let activation_script = maybe!(async {
@@ -426,7 +454,14 @@ impl Project {
 
             let builder = project
                 .update(cx, move |_, cx| {
-                    let (shell, env) = {
+                    let activation_script = if command.is_some() {
+                        Vec::new()
+                    } else {
+                        activation_script
+                    };
+                    let (shell, env) = if let Some(command) = command {
+                        command
+                    } else {
                         match remote_client {
                             Some(remote_client) => {
                                 let empty_args = Vec::new();
