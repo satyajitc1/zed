@@ -19,6 +19,7 @@ pub(crate) struct State {
     pub pending_request_id: Option<String>,
     pub checkpoint: usize,
     pub error: Option<String>,
+    pub handoff_prompt: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -38,10 +38,11 @@ with (Path.home() / "tty.log").open("a") as tty:
     tty.write(os.ttyname(0) + "\n")
 history = ""
 assert "--resume" not in sys.argv and "--fork-session" not in sys.argv
-if "--" in sys.argv:
-    prompt = sys.argv[sys.argv.index("--") + 1]
-    path, _ = json.JSONDecoder().raw_decode(prompt.removeprefix("Read the local conversation context file at "))
-    history = "".join(json.loads(line)["content"] for line in Path(path).read_text().splitlines())
+assert "--" not in sys.argv
+paths = list(Path(os.environ["SWITCH_PROOF_EVENT"]).parent.glob("conversation-context-*.jsonl"))
+if paths:
+    path = max(paths, key=lambda file: file.stat().st_mtime_ns)
+    history = "".join(json.loads(line)["content"] for line in path.read_text().splitlines())
 with (Path.home() / "history.jsonl").open("a") as log:
     log.write(json.dumps(history) + "\n")
 session = str(uuid.uuid4())

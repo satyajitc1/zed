@@ -194,6 +194,9 @@ Register your Claude accounts with the controller first. Choose **Managed Claude
 Terminal** from the new-thread menu, then pick a profile from the toolbar.
 To switch, pick the destination while Claude is open and type `/exit` when
 ready. The controller saves the current conversation, then opens the selected
-profile in the same thread. You can cancel the queued switch from the selector
+profile in the same thread at a blank prompt. When **Handoff ready** appears,
+choose **Copy handoff prompt** to copy the prompt. Paste, review, and submit
+it when you are ready to continue. Use Claude Code's Usage tab for manual
+quota checks. You can cancel the queued switch from the selector
 before exiting. If a destination fails to launch, choose the previous profile
 to reopen the last confirmed checkpoint.

@@ -6223,6 +6223,23 @@ impl AgentPanel {
         let checkpoint = session.state.checkpoint;
         let label = active.as_deref().unwrap_or("Claude profile").to_owned();
         let status = session.status.clone();
+        let handoff = session
+            .connected
+            .then_some(())
+            .and(session.state.handoff_prompt.as_ref())
+            .map(|prompt| {
+                let prompt = prompt.clone();
+                h_flex()
+                    .gap_1()
+                    .child(Label::new("Handoff ready").color(Color::Muted))
+                    .child(
+                        ui::Button::new("copy-claude-handoff", "Copy handoff prompt").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
+                            },
+                        ),
+                    )
+            });
         let selector = PopoverMenu::new("managed-claude-selector")
             .trigger(ui::Button::new("managed-claude-profile", label).disabled(!session.connected))
             .menu(move |window, cx| {
@@ -6282,6 +6299,7 @@ impl AgentPanel {
                 .when(!status.is_empty(), |row| {
                     row.child(Label::new(status).color(Color::Muted).truncate())
                 })
+                .children(handoff)
                 .child(selector)
                 .into_any_element(),
         )
@@ -8522,6 +8540,14 @@ mod tests {
                 assert_eq!(panel.active_terminal_id(), Some(terminal_id));
                 let thread = &panel.terminals[&terminal_id];
                 assert_eq!(thread.view.entity_id(), view_id);
+                let prompt = thread
+                    .managed_claude
+                    .as_ref()
+                    .expect("managed")
+                    .state
+                    .handoff_prompt
+                    .as_deref();
+                assert_eq!(prompt.is_some(), index > 0);
                 assert_eq!(
                     thread.view.read(cx).terminal().entity_id(),
                     terminal.entity_id()
