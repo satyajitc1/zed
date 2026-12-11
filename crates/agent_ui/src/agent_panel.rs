@@ -2373,8 +2373,30 @@ impl AgentPanel {
             cfg!(target_os = "macos") && self.project.read(cx).is_local(),
             "Managed Claude Terminal Threads require a local macOS worktree"
         );
-        let command = Self::managed_claude_command(cx)
-            .context("Set agent.managed_claude_command in your Zed user settings")?;
+        let command = if let Some(command) = Self::managed_claude_command(cx) {
+            command
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                let controller = managed_claude_terminal::bundled_controller(paths::config_dir())?;
+                let controller = controller
+                    .to_str()
+                    .context("Invalid bundled controller path")?;
+                let mut command = match cx
+                    .global::<SettingsStore>()
+                    .raw_user_settings()
+                    .and_then(|settings| settings.content.agent.as_ref())
+                    .and_then(|settings| settings.managed_claude_python.clone())
+                {
+                    Some(python) => vec![python],
+                    None => vec!["/usr/bin/env".to_owned(), "python3".to_owned()],
+                };
+                command.extend(["-EB".to_owned(), controller.to_owned()]);
+                command
+            }
+            #[cfg(not(target_os = "macos"))]
+            anyhow::bail!("Managed Claude Terminal Threads require macOS");
+        };
         let (program, args) = command
             .split_first()
             .context("Set a Claude controller executable")?;
@@ -6328,10 +6350,8 @@ impl AgentPanel {
             (None, self.selected_agent.label())
         };
 
-        let managed_claude_available = cfg!(target_os = "macos")
-            && supports_terminal
-            && self.project.read(cx).is_local()
-            && Self::managed_claude_command(cx).is_some();
+        let managed_claude_available =
+            cfg!(target_os = "macos") && supports_terminal && self.project.read(cx).is_local();
         let managed_claude_selector = self.render_managed_claude_selector(cx);
 
         let new_thread_menu_builder: Rc<

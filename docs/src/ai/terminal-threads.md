@@ -176,22 +176,27 @@ For ACP-integrated agents, see [External Agents](./external-agents.md).
 
 ## Managed Claude Profiles
 
-On macOS, a local Terminal Thread can use a separate Claude profile controller.
-Configure the controller executable and its arguments in **user** settings:
+On macOS, **Managed Claude Terminal** uses the controller shipped with Zed.
+Install Claude Code and Python 3.9 or newer and make both available on your
+terminal's `PATH`. If Zed needs a specific Python interpreter, set
+`agent.managed_claude_python` to its absolute path in your user settings.
+Existing registered profiles are available automatically.
 
-```json [settings]
-{
-  "agent": {
-    "managed_claude_command": [
-      "/absolute/path/to/python3",
-      "/absolute/path/to/claude-profile-switch/controller.py"
-    ]
-  }
-}
+If you already have `agent.managed_claude_command` in your user settings,
+remove it to select the bundled controller. Developers can use that setting
+to test a controller from a separate checkout.
+
+To register a profile on a new installation, first open **Managed Claude
+Terminal** once so Zed installs the scripts inside its configuration directory
+(the directory containing `settings.json`). From that directory, run the
+following command in a regular terminal, using the same Python interpreter:
+
+```sh
+python3 managed-claude-75725b086794/controller.py --add-profile apps
 ```
 
-Register your Claude accounts with the controller first. Choose **Managed Claude
-Terminal** from the new-thread menu, then pick a profile from the toolbar.
+Repeat with each profile name, complete Claude's sign-in prompts, then open a
+new managed thread and pick a profile from the toolbar.
 To switch, pick the destination while Claude is open and type `/exit` when
 ready. The controller saves the current conversation, then opens the selected
 profile in the same thread at a blank prompt. When **Handoff ready** appears,

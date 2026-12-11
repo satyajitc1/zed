@@ -5,6 +5,62 @@ use std::path::PathBuf;
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 16 * 1024;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn bundled_controller(config_dir: &std::path::Path) -> Result<PathBuf> {
+    use std::fs;
+
+    // Running Claude hooks can still need the files from a previous Zed build.
+    let directory = config_dir.join("managed-claude-75725b086794");
+    let controller = directory.join("controller.py");
+    if !controller.is_file() {
+        fs::create_dir_all(config_dir)?;
+        let staging = tempfile::tempdir_in(config_dir)?;
+        macro_rules! install {
+            ($($name:literal),+ $(,)?) => {
+                $(fs::write(
+                    staging.path().join($name),
+                    include_bytes!(concat!("../resources/managed_claude/", $name)),
+                )?;)+
+            };
+        }
+        install!(
+            "controller.py",
+            "controller_protocol.py",
+            "handoff.py",
+            "managed_controller.py",
+            "proof.py",
+        );
+        if let Err(error) = fs::rename(staging.path(), &directory)
+            && !controller.is_file()
+        {
+            return Err(error).context("Installing the bundled Claude controller");
+        }
+    }
+    Ok(controller)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bundled_controller_installs_without_a_checkout() -> Result<()> {
+    let config = tempfile::tempdir()?;
+    let controller = bundled_controller(config.path())?;
+    let directory = controller.parent().context("controller directory")?;
+    for name in [
+        "controller.py",
+        "controller_protocol.py",
+        "handoff.py",
+        "managed_controller.py",
+        "proof.py",
+    ] {
+        ensure!(
+            directory.join(name).metadata()?.len() > 0,
+            "{name} is empty"
+        );
+    }
+    assert_eq!(controller, bundled_controller(config.path())?);
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Profile {
     pub id: String,

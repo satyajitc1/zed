@@ -360,9 +360,12 @@ pub struct AgentSettingsContent {
     ///
     /// Default: ""
     pub terminal_init_command: Option<String>,
-    /// Absolute executable and optional arguments for managed Claude Terminal Threads.
+    /// Optional development command overriding the bundled managed Claude controller.
     /// This command is read from user settings only.
     pub managed_claude_command: Option<Vec<String>>,
+    /// Absolute Python 3 executable for the bundled Claude controller. Defaults to python3 on PATH.
+    /// This setting is read from user settings only.
+    pub managed_claude_python: Option<String>,
     /// Maximum size in bytes of a terminal tool command's output that is sent
     /// to the agent, when the command didn't request specific head/tail lines.
     /// Output beyond this limit is truncated; a value of `0` discards all
